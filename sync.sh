@@ -11,15 +11,28 @@ HARBOR_URL="offline-harbor.cangling.cn:22003"
 HARBOR_USER="offline"
 HARBOR_PASS=$HARBOR_PWD
 
+# --- 3. 待同步的公网多架构源镜像列表 ---
+# 💡【核心改动】：如果用户在命令行传了参数，就用参数覆盖默认列表；没传就用内置的默认镜像。
+if [ $# -gt 0 ]; then
+    IMAGES=("$@")
+    echo "🚀 捕获到命令行参数，将定向同步以下 ${#IMAGES[@]} 个镜像..."
+else
+    IMAGES=(
+      "registry.k8s.io/pause:3.10.1"
+      "docker.io/rancher/mirrored-library-traefik:3.6.13"
+    )
+    echo "ℹ️ 未检测到命令行参数，将同步内置默认镜像列表..."
+fi
+
+# 检查凭证变量是否为空
+if [ -z "$HARBOR_PASS" ]; then
+    echo "❌ 错误: \$HARBOR_PWD 环境变量未设置，无法登录 Harbor！"
+    exit 1
+fi
+
 echo "🔒 Logging in to target Harbor via Skopeo & Crane..."
 skopeo login "$HARBOR_URL" -u "$HARBOR_USER" -p "$HARBOR_PASS" --tls-verify=false
 crane auth login "$HARBOR_URL" -u "$HARBOR_USER" -p "$HARBOR_PASS" --insecure
-
-# --- 3. 待同步的公网多架构源镜像列表 ---
-IMAGES=(
-  "registry.k8s.io/pause:3.10.1"
-  "docker.io/rancher/mirrored-library-traefik:3.6.13"
-)
 
 # --- 4. 核心循环 ---
 for IMG in "${IMAGES[@]}"; do
@@ -42,9 +55,13 @@ for IMG in "${IMAGES[@]}"; do
   echo "========================================================"
 
   # 提取纯镜像名和具体 Tag 分量
-  # 例如从 rancher/mirrored-library-traefik:3.6.13 中提取出 "rancher/mirrored-library-traefik" 和 "3.6.13"
   IMAGE_FULL_NAME="${TARGET_NAME%%:*}"
   REPO_TAG="${TARGET_NAME##*:}"
+
+  # 防错：如果镜像地址里完全没有声明 Tag，默认补上 latest
+  if [ "$IMAGE_FULL_NAME" == "$REPO_TAG" ]; then
+      REPO_TAG="latest"
+  fi
 
   # 定义临时 Tag 别名
   AMD_TMP_TAG="${REPO_TAG}-amd64-tmp"
@@ -70,7 +87,7 @@ for IMG in "${IMAGES[@]}"; do
   # 🌟 步骤 3：扫尾大清扫（使用 Harbor 原生 REST API，精准且安全地剪掉临时 Tag 别名）
   echo "  🧹 3. 正在通过 Harbor API 摘除远端过渡性的临时 Tag 名..."
   
-  # 对 Harbor 的镜像路径进行 URL 编码转换（把斜杠 / 换成 %252F，因为 Harbor API 规范要求 repository 包含斜杠时双重编码）
+  # 对 Harbor 的镜像路径进行 URL 编码转换
   ENCODED_REPO="${IMAGE_FULL_NAME//\//%252F}"
 
   # 摘除 amd64 临时标签
@@ -90,6 +107,6 @@ for IMG in "${IMAGES[@]}"; do
 done
 
 echo "========================================================"
-echo " 🎉 战役圆满完结！两端均以最优雅的方式闭环，准备收工！"
+echo " 🎉 战役圆满完结！指定镜像已全部以双架构模式洗数成功！"
 echo "========================================================"
 
